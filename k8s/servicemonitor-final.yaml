@@ -1,0 +1,26 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: energy-optimizer
+  namespace: monitoring
+  labels:
+    app: kube-prometheus-stack
+    app.kubernetes.io/instance: prom
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: kube-prometheus-stack
+    app.kubernetes.io/version: 55.5.0
+    chart: kube-prometheus-stack-55.5.0
+    heritage: Helm
+    release: prom
+spec:
+  namespaceSelector:
+    matchNames:
+    - energy-optimization
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  endpoints:
+  - port: metrics
+    interval: 30s
+    path: /metrics
+    scheme: http

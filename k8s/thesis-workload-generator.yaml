@@ -1,0 +1,103 @@
+# File: thesis-workload-generator.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: thesis-workloads
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scenario-script
+  namespace: thesis-workloads
+data:
+  run-scenario.sh: |
+    #!/bin/bash
+    echo "Starting workload generator..."
+    SCENARIO=${SCENARIO:-LOW_AND_SPARSE} # Default scenario
+    echo "Running scenario: $SCENARIO"
+
+    # Loop forever to keep the workload running
+    while true; do
+      case $SCENARIO in
+        # GOAL: Trigger CONSOLIDATE action
+        # METHOD: Many pods, each doing very little work.
+        LOW_AND_SPARSE)
+          echo "Simulating low-quality video transcoding (480p)..."
+          ffmpeg -loglevel error -y -i /work/sample.mp4 -vf scale=640:360 -c:v libx264 -preset ultrafast -t 5 /dev/null
+          sleep 20 # Long sleep to keep utilization low
+          ;;
+
+        # GOAL: Trigger DEFRAGMENT and HARDWARE_TUNE actions
+        # METHOD: Fewer pods, each stressing a full CPU core.
+        CPU_BURST)
+          echo "Stressing one CPU core heavily for 60 seconds..."
+          stress-ng --cpu 1 --cpu-method matrixprod --timeout 60s
+          sleep 5
+          ;;
+
+        # GOAL: Test response to GPU-specific power draw
+        # METHOD: Stress the GPU if available.
+        GPU_STRESS)
+          echo "Stressing GPU for 30 seconds..."
+          # This will only work on nodes with a GPU and drivers.
+          stress-ng --gpu 1 --timeout 30s
+          sleep 10
+          ;;
+
+        # GOAL: Trigger RIGHT_SIZE_WORKLOADS action
+        # METHOD: A mix of inefficient workloads.
+        MIXED_INEFFICIENT)
+          echo "Running mixed inefficient workload..."
+          # Run a medium-load task
+          ffmpeg -loglevel error -y -i /work/sample.mp4 -c:v libx264 -preset medium -t 8 /dev/null
+          # Then sleep for a while, wasting idle resources
+          sleep 15
+          ;;
+
+        *)
+          echo "Unknown scenario: $SCENARIO. Idling."
+          sleep 60
+          ;;
+      esac
+    done
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thesis-workload-generator
+  namespace: thesis-workloads
+spec:
+  replicas: 1 # Start with 1 replica, we will scale it for scenarios
+  selector:
+    matchLabels:
+      app: thesis-workload
+  template:
+    metadata:
+      labels:
+        app: thesis-workload
+    spec:
+      containers:
+      - name: workload
+        image: thesis-workload:v1
+        imagePullPolicy: Never
+        command: ["/bin/bash", "/config/run-scenario.sh"]
+        env:
+        - name: SCENARIO
+          value: "LOW_AND_SPARSE" # Default scenario to run
+        resources:
+          requests:
+            cpu: "200m"
+            memory: "256Mi"
+          limits:
+            cpu: "1000m" # Allow bursting to 1 full core
+            memory: "512Mi"
+            # To enable GPU stressing, uncomment the line below and ensure you have GPU nodes
+            # nvidia.com/gpu: "1"
+        volumeMounts:
+        - name: config-volume
+          mountPath: /config
+      volumes:
+      - name: config-volume
+        configMap:
+          name: scenario-script
+          defaultMode: 0755 # Make the script executable

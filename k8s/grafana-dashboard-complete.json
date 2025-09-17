@@ -1,0 +1,855 @@
+#!/bin/bash
+#
+# This script automates the entire setup for the Flexible Energy Metrics System.
+# It performs the following steps:
+# 1. Installs necessary Python packages on the host machine.
+# 2. Creates all required Python scripts, Dockerfiles, and Kubernetes YAML files.
+# 3. Generates local sample data CSV and JSON files.
+# 4. Downloads and processes a real-world Google cluster trace into a compatible CSV.
+# 5. Builds the Docker images and imports them into the MicroK8s container runtime.
+# 6. Deploys all Kubernetes resources using MicroK8s.
+# 7. Copies the data files into the running pod.
+# 8. Imports the Grafana dashboard.
+#
+set -e
+
+echo "--- Step 1: Installing Host Dependencies (pip, pandas, numpy) ---"
+sudo apt-get update
+sudo apt-get install -y python3-pip
+pip3 install pandas numpy
+
+# ---
+
+echo -e "\n--- Step 2: Creating All Necessary Project Files ---"
+
+# Create the flexible metrics system
+echo "Creating flexible_energy_metrics.py..."
+cat > flexible_energy_metrics.py << 'EOF'
+#!/usr/bin/env python3
+"""
+Flexible Energy Metrics System
+Can source metrics from Kepler, database, or files to simulate large clusters
+"""
+import os
+import json
+import time
+import sqlite3
+import requests
+import pandas as pd
+from datetime import datetime, timedelta
+from prometheus_client import start_http_server, Gauge, Counter, Histogram
+import yaml
+import random
+from typing import Dict, List, Optional, Tuple
+import threading
+
+class MetricsSource:
+    """Base class for different metrics sources"""
+    def get_metrics(self) -> Dict[str, float]:
+        raise NotImplementedError
+
+class KeplerSource(MetricsSource):
+    """Get metrics from real Kepler"""
+    def __init__(self, kepler_url: str):
+        self.kepler_url = kepler_url
+        
+    def get_metrics(self) -> Dict[str, float]:
+        try:
+            resp = requests.get(f"{self.kepler_url}/metrics", timeout=5)
+            if resp.status_code == 200:
+                metrics = {}
+                for line in resp.text.split('\n'):
+                    if 'kepler_node_' in line and '#' not in line:
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            metric_name = parts[0].split('{')[0]
+                            metrics[metric_name] = float(parts[1])
+                return metrics
+        except Exception as e:
+            print(f"Kepler source error: {e}")
+        return {}
+
+class DatabaseSource(MetricsSource):
+    """Get metrics from SQLite database"""
+    def __init__(self, db_path: str):
+        self.db_path = db_path
+        self.conn = sqlite3.connect(db_path)
+        self.cursor = self.conn.cursor()
+        self._init_db()
+        
+    def _init_db(self):
+        """Initialize database with sample data if empty"""
+        self.cursor.execute('''
+            CREATE TABLE IF NOT EXISTS cluster_metrics (
+                timestamp REAL,
+                node_count INTEGER,
+                pod_count INTEGER,
+                cpu_utilization REAL,
+                memory_utilization REAL,
+                power_watts REAL,
+                energy_joules REAL
+            )
+        ''')
+        
+        # Check if empty and populate with sample data
+        self.cursor.execute("SELECT COUNT(*) FROM cluster_metrics")
+        if self.cursor.fetchone()[0] == 0:
+            self._generate_sample_data()
+            
+    def _generate_sample_data(self):
+        """Generate realistic cluster metrics data"""
+        print("Generating sample cluster data for database...")
+        base_time = time.time() - 86400  # Start 24 hours ago
+        
+        for i in range(1440):  # One entry per minute for 24 hours
+            timestamp = base_time + (i * 60)
+            hour = (i // 60) % 24
+            
+            # Simulate daily patterns
+            load_factor = 0.5 + 0.5 * abs(12 - hour) / 12  # Peak at noon
+            
+            node_count = 100  # Large cluster
+            pod_count = int(1000 + 500 * load_factor + random.randint(-100, 100))
+            cpu_util = 20 + 60 * load_factor + random.uniform(-5, 5)
+            mem_util = 30 + 50 * load_factor + random.uniform(-5, 5)
+            
+            # Power model: base + cpu_component + memory_component
+            base_power = node_count * 100  # 100W base per node
+            cpu_power = node_count * cpu_util * 2  # 2W per % CPU
+            mem_power = node_count * mem_util * 0.5  # 0.5W per % memory
+            total_power = base_power + cpu_power + mem_power + random.uniform(-500, 500)
+            
+            energy = total_power * 60  # Joules for the minute
+            
+            self.cursor.execute('''
+                INSERT INTO cluster_metrics VALUES (?, ?, ?, ?, ?, ?, ?)
+            ''', (timestamp, node_count, pod_count, cpu_util, mem_util, total_power, energy))
+            
+        self.conn.commit()
+        print("Generated 24 hours of sample data for database")
+        
+    def get_metrics(self) -> Dict[str, float]:
+        """Get latest metrics from database"""
+        self.cursor.execute('''
+            SELECT * FROM cluster_metrics 
+            ORDER BY timestamp DESC 
+            LIMIT 1
+        ''')
+        row = self.cursor.fetchone()
+        
+        if row:
+            return {
+                'node_count': row[1],
+                'pod_count': row[2],
+                'cpu_utilization': row[3],
+                'memory_utilization': row[4],
+                'power_watts': row[5],
+                'energy_joules': row[6]
+            }
+        return {}
+
+class FileSource(MetricsSource):
+    """Get metrics from CSV/JSON files"""
+    def __init__(self, file_path: str):
+        self.file_path = file_path
+        self.data = None
+        self.current_index = 0
+        self._load_file()
+        
+    def _load_file(self):
+        """Load metrics from file"""
+        if self.file_path.endswith('.csv'):
+            self.data = pd.read_csv(self.file_path)
+        elif self.file_path.endswith('.json'):
+            with open(self.file_path, 'r') as f:
+                self.data = json.load(f)
+        else:
+            raise ValueError(f"Unsupported file format: {self.file_path}")
+            
+    def get_metrics(self) -> Dict[str, float]:
+        """Get next row of metrics from file"""
+        if isinstance(self.data, pd.DataFrame):
+            if self.current_index >= len(self.data):
+                self.current_index = 0  # Loop back
+            
+            row = self.data.iloc[self.current_index]
+            self.current_index += 1
+            return row.to_dict()
+        
+        elif isinstance(self.data, list):
+            if self.current_index >= len(self.data):
+                self.current_index = 0
+            
+            metrics = self.data[self.current_index]
+            self.current_index += 1
+            return metrics
+        
+        return {}
+
+class ClusterSimulator:
+    """Simulate a large Kubernetes cluster"""
+    def __init__(self, nodes: int, pods_per_node: int):
+        self.nodes = nodes
+        self.pods_per_node = pods_per_node
+        self.base_power_per_node = 100  # Watts
+        self.cpu_power_factor = 2  # Watts per CPU %
+        self.memory_power_factor = 0.5  # Watts per memory %
+        
+    def generate_metrics(self) -> Dict[str, float]:
+        """Generate realistic cluster metrics"""
+        # Time-based variations
+        hour = datetime.now().hour
+        load_factor = 0.3 + 0.7 * abs(12 - hour) / 12
+        
+        # Node metrics
+        total_pods = self.nodes * self.pods_per_node * load_factor
+        avg_cpu = 20 + 60 * load_factor + random.uniform(-10, 10)
+        avg_memory = 30 + 50 * load_factor + random.uniform(-10, 10)
+        
+        # Power calculation
+        base_power = self.nodes * self.base_power_per_node
+        cpu_power = self.nodes * avg_cpu * self.cpu_power_factor
+        memory_power = self.nodes * avg_memory * self.memory_power_factor
+        total_power = base_power + cpu_power + memory_power
+        
+        # Add some noise and variations
+        total_power += random.uniform(-total_power * 0.05, total_power * 0.05)
+        
+        return {
+            'cluster_nodes': self.nodes,
+            'cluster_pods': int(total_pods),
+            'cluster_cpu_percent': avg_cpu,
+            'cluster_memory_percent': avg_memory,
+            'cluster_power_watts': total_power,
+            'cluster_energy_rate': total_power,
+            'node_avg_power': total_power / self.nodes,
+            'pod_avg_power': total_power / max(1, int(total_pods))
+        }
+
+class FlexibleEnergyExporter:
+    """Main exporter that can switch between sources"""
+    def __init__(self, config_path: str):
+        self.config = self._load_config(config_path)
+        self.source = self._init_source()
+        self._init_metrics()
+        
+    def _load_config(self, path: str) -> dict:
+        """Load configuration from file"""
+        with open(path, 'r') as f:
+            return yaml.safe_load(f)
+            
+    def _init_source(self) -> MetricsSource:
+        """Initialize the configured metrics source"""
+        source_type = self.config['source']['type']
+        
+        if source_type == 'kepler':
+            return KeplerSource(self.config['source']['kepler_url'])
+        
+        elif source_type == 'database':
+            return DatabaseSource(self.config['source']['db_path'])
+        
+        elif source_type == 'file':
+            return FileSource(self.config['source']['file_path'])
+        
+        elif source_type == 'simulator':
+            sim_config = self.config['source']['simulator']
+            return ClusterSimulator(sim_config['nodes'], sim_config['pods_per_node'])
+            
+        else:
+            raise ValueError(f"Unknown source type: {source_type}")
+            
+    def _init_metrics(self):
+        """Initialize Prometheus metrics"""
+        self.power_gauge = Gauge('cluster_power_watts', 'Total cluster power consumption', ['source'])
+        self.node_power = Gauge('node_power_watts', 'Average power per node', ['source'])
+        self.pod_power = Gauge('pod_power_watts', 'Average power per pod', ['source'])
+        self.node_count = Gauge('cluster_nodes_total', 'Total number of nodes')
+        self.pod_count = Gauge('cluster_pods_total', 'Total number of pods')
+        self.cpu_util = Gauge('cluster_cpu_utilization', 'Cluster CPU utilization %')
+        self.memory_util = Gauge('cluster_memory_utilization', 'Cluster memory utilization %')
+        self.energy_counter = Counter('cluster_energy_joules_total', 'Total energy consumed')
+        self.energy_rate = Gauge('cluster_energy_rate_watts', 'Current energy consumption rate')
+        self.optimization_potential = Gauge('optimization_potential_watts', 'Potential power savings')
+        self.efficiency_score = Gauge('cluster_efficiency_score', 'Cluster efficiency score 0-100')
+        self.source_info = Gauge('metrics_source_info', 'Current metrics source', ['type', 'name'])
+        
+    def update_metrics(self):
+        """Update all metrics from source"""
+        try:
+            if isinstance(self.source, ClusterSimulator):
+                metrics = self.source.generate_metrics()
+            else:
+                metrics = self.source.get_metrics()
+            
+            if not metrics:
+                print("No metrics received from source")
+                return
+            
+            source_name = self.config['source']['type']
+            
+            if 'cluster_power_watts' in metrics:
+                self.power_gauge.labels(source=source_name).set(metrics['cluster_power_watts'])
+            elif 'power_watts' in metrics:
+                self.power_gauge.labels(source=source_name).set(metrics['power_watts'])
+            if 'cluster_nodes' in metrics:
+                self.node_count.set(metrics['cluster_nodes'])
+            elif 'node_count' in metrics:
+                self.node_count.set(metrics['node_count'])
+            if 'cluster_pods' in metrics:
+                self.pod_count.set(metrics['cluster_pods'])
+            elif 'pod_count' in metrics:
+                self.pod_count.set(metrics['pod_count'])
+            if 'cluster_cpu_percent' in metrics:
+                self.cpu_util.set(metrics['cluster_cpu_percent'])
+            elif 'cpu_utilization' in metrics:
+                self.cpu_util.set(metrics['cpu_utilization'])
+            if 'cluster_memory_percent' in metrics:
+                self.memory_util.set(metrics['cluster_memory_percent'])
+            elif 'memory_utilization' in metrics:
+                self.memory_util.set(metrics['memory_utilization'])
+                
+            power = metrics.get('cluster_power_watts', metrics.get('power_watts', 0))
+            nodes = metrics.get('cluster_nodes', metrics.get('node_count', 1))
+            pods = metrics.get('cluster_pods', metrics.get('pod_count', 1))
+            
+            if nodes > 0: self.node_power.labels(source=source_name).set(power / nodes)
+            if pods > 0: self.pod_power.labels(source=source_name).set(power / pods)
+                
+            self.energy_rate.set(power)
+            self.energy_counter.inc(power * self.config.get('update_interval', 10))
+            
+            cpu_util = metrics.get('cluster_cpu_percent', metrics.get('cpu_utilization', 50))
+            if cpu_util < 30: self.optimization_potential.set(power * 0.3)
+            elif cpu_util < 60: self.optimization_potential.set(power * 0.15)
+            else: self.optimization_potential.set(power * 0.05)
+                
+            efficiency = min(100, (cpu_util / max(1, power / nodes)) * 1000)
+            self.efficiency_score.set(efficiency)
+            
+            self.source_info.labels(type=source_name, name=self.config['source'].get('name', 'default')).set(1)
+            
+            print(f"Updated metrics from {source_name}: Power={power:.1f}W, Nodes={nodes}, Pods={pods}")
+            
+        except Exception as e:
+            print(f"Error updating metrics: {e}")
+            
+    def run(self):
+        """Main loop"""
+        port = self.config.get('metrics_port', 9106)
+        start_http_server(port)
+        print(f"Metrics server started on port {port}")
+        
+        interval = self.config.get('update_interval', 10)
+        while True:
+            self.update_metrics()
+            time.sleep(interval)
+
+def main():
+    config_path = os.environ.get('CONFIG_PATH', '/config/metrics-config.yaml')
+    exporter = FlexibleEnergyExporter(config_path)
+    exporter.run()
+
+if __name__ == '__main__':
+    main()
+EOF
+
+# Create configuration file generator
+echo "Creating generate_sample_data.py..."
+cat > generate_sample_data.py << 'EOF'
+#!/usr/bin/env python3
+"""Generate sample cluster data for testing"""
+import pandas as pd
+import numpy as np
+from datetime import datetime, timedelta
+import json
+
+def generate_cluster_data(cluster_size='medium', duration_hours=24):
+    """Generate realistic cluster metrics data"""
+    configs = {
+        'small': {'nodes': 10, 'base_pods': 100},
+        'medium': {'nodes': 100, 'base_pods': 1000},
+        'large': {'nodes': 500, 'base_pods': 5000},
+        'xlarge': {'nodes': 1000, 'base_pods': 10000}
+    }
+    config = configs[cluster_size]
+    start_time = datetime.now() - timedelta(hours=duration_hours)
+    data = []
+    
+    for i in range(duration_hours * 60):  # One entry per minute
+        timestamp = start_time + timedelta(minutes=i)
+        hour = timestamp.hour
+        day_factor = 0.5 + 0.5 * np.sin((hour - 6) * np.pi / 12) if 6 <= hour <= 18 else 0.3
+        weekday = timestamp.weekday()
+        week_factor = 1.0 if weekday < 5 else 0.6
+        load_factor = day_factor * week_factor
+        
+        pods = int(config['base_pods'] * (0.5 + 0.5 * load_factor) + np.random.randint(-100, 100))
+        cpu_util = 20 + 60 * load_factor + np.random.normal(0, 5)
+        memory_util = 30 + 50 * load_factor + np.random.normal(0, 5)
+        
+        idle_power = config['nodes'] * 100
+        cpu_power = config['nodes'] * cpu_util * 2
+        memory_power = config['nodes'] * memory_util * 0.5
+        total_power = idle_power + cpu_power + memory_power + np.random.normal(0, 100)
+        
+        data.append({
+            'timestamp': timestamp.isoformat(),
+            'cluster_nodes': config['nodes'],
+            'cluster_pods': pods,
+            'cluster_cpu_percent': round(cpu_util, 2),
+            'cluster_memory_percent': round(memory_util, 2),
+            'cluster_power_watts': round(total_power, 2),
+            'cluster_energy_joules': round(total_power * 60, 2)
+        })
+    return pd.DataFrame(data)
+
+for size in ['small', 'medium', 'large', 'xlarge']:
+    df = generate_cluster_data(size, 24)
+    df.to_csv(f'cluster-metrics-{size}.csv', index=False)
+    print(f"Generated {size} cluster data: {len(df)} entries")
+
+medium_data = generate_cluster_data('medium', 24)
+with open('cluster-metrics-medium.json', 'w') as f:
+    json.dump(medium_data.to_dict('records'), f, indent=2)
+print("Generated medium cluster JSON data.")
+EOF
+
+# Create Docker image for the flexible metrics system
+echo "Creating Dockerfile.flexible..."
+cat > Dockerfile.flexible << 'EOF'
+FROM python:3.10-slim
+RUN pip install prometheus-client requests pandas pyyaml numpy
+WORKDIR /app
+COPY flexible_energy_metrics.py /app/
+RUN mkdir -p /data /config
+CMD ["python", "-u", "flexible_energy_metrics.py"]
+EOF
+
+# Create Kubernetes resources for the flexible metrics system
+echo "Creating flexible-metrics-k8s.yaml..."
+cat > flexible-metrics-k8s.yaml << 'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: energy-metrics
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: metrics-config
+  namespace: energy-metrics
+data:
+  metrics-config.yaml: |
+    source:
+      type: simulator
+      name: "large-cluster-sim"
+      kepler_url: "http://kepler.monitoring.svc.cluster.local:9102"
+      db_path: "/data/cluster-metrics.db"
+      file_path: "/data/cluster-metrics-large.csv"
+      simulator:
+        nodes: 500
+        pods_per_node: 30
+    metrics_port: 9106
+    update_interval: 10
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: metrics-data
+  namespace: energy-metrics
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: microk8s-hostpath
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flexible-metrics
+  namespace: energy-metrics
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flexible-metrics
+  template:
+    metadata:
+      labels:
+        app: flexible-metrics
+    spec:
+      containers:
+      - name: metrics
+        image: flexible-energy-metrics:v1
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 9106
+          name: metrics
+        env:
+        - name: CONFIG_PATH
+          value: "/config/metrics-config.yaml"
+        volumeMounts:
+        - name: config
+          mountPath: /config
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: config
+        configMap:
+          name: metrics-config
+      - name: data
+        persistentVolumeClaim:
+          claimName: metrics-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flexible-metrics
+  namespace: energy-metrics
+  labels:
+    app: flexible-metrics
+spec:
+  selector:
+    app: flexible-metrics
+  ports:
+  - port: 9106
+    targetPort: 9106
+    name: metrics
+EOF
+
+# Create a helper script to switch between data sources (MODIFIED FOR MICROK8S)
+echo "Creating switch-metrics-source.sh..."
+cat > switch-metrics-source.sh << 'EOF'
+#!/bin/bash
+set -e
+SOURCE=$1
+if [ -z "$SOURCE" ]; then
+    echo "Usage: $0 <source>"
+    echo "Sources: kepler, simulator-small, simulator-large, file-large, database, file-google"
+    exit 1
+fi
+case $SOURCE in
+    kepler) CONFIG="type: kepler" ;;
+    simulator-small) CONFIG="type: simulator\n      simulator:\n        nodes: 10\n        pods_per_node: 20" ;;
+    simulator-large) CONFIG="type: simulator\n      simulator:\n        nodes: 500\n        pods_per_node: 30" ;;
+    file-large) CONFIG="type: file\n      file_path: /data/cluster-metrics-large.csv" ;;
+    file-google) CONFIG="type: file\n      file_path: /data/cluster-metrics-google.csv" ;;
+    database) CONFIG="type: database\n      db_path: /data/cluster-metrics.db" ;;
+    *) echo "Unknown source: $SOURCE"; exit 1 ;;
+esac
+
+YAML_CONFIG="source:\n  $CONFIG\n  name: '$SOURCE'\n  kepler_url: 'http://kepler.monitoring.svc.cluster.local:9102'\n\nmetrics_port: 9106\nupdate_interval: 10"
+
+microk8s kubectl create configmap metrics-config -n energy-metrics \
+  --from-literal=metrics-config.yaml="$YAML_CONFIG" \
+  --dry-run=client -o yaml | microk8s kubectl apply -f -
+
+microk8s kubectl rollout restart deployment/flexible-metrics -n energy-metrics
+echo "Waiting for deployment to restart..."
+microk8s kubectl rollout status deployment/flexible-metrics -n energy-metrics
+echo "Switched to $SOURCE source and restarted deployment."
+EOF
+chmod +x switch-metrics-source.sh
+
+# Create the cluster-aware optimizer
+echo "Creating cluster_aware_optimizer.py..."
+cat > cluster_aware_optimizer.py << 'EOF'
+#!/usr/bin/env python3
+from prometheus_client import start_http_server, Gauge, Counter, Histogram
+import requests
+import time
+import os
+
+class ClusterAwareOptimizer:
+    def __init__(self):
+        self.prom_url = os.environ.get('PROM_URL', 'http://prometheus-operated.monitoring.svc.cluster.local:9090')
+        self.power_gauge = Gauge('optimizer_power_watts', 'Optimized power consumption')
+        self.energy_saved = Counter('optimizer_energy_saved_wh_total', 'Total energy saved')
+        self.last_action = Gauge('optimizer_last_action', 'Last optimization action')
+        self.cycle_counter = Counter('optimizer_cycle_count_total', 'Optimization cycles')
+        self.cluster_nodes = Gauge('optimizer_cluster_nodes', 'Number of nodes in cluster')
+        self.optimization_score = Gauge('optimizer_efficiency_score', 'Optimization efficiency score')
+        self.action_histogram = Histogram('optimizer_action_duration_seconds', 'Time spent on each action')
+        self.baseline_power = None
+        self.optimization_factor = 1.0
+        self.cycle = 0
+        self.action_cooldown = {}
+
+    def query_prometheus(self, query: str):
+        try:
+            resp = requests.get(f"{self.prom_url}/api/v1/query", params={'query': query}, timeout=5)
+            if resp.status_code == 200:
+                data = resp.json()
+                if data['status'] == 'success' and data['data']['result']:
+                    return float(data['data']['result'][0]['value'][1])
+        except Exception as e:
+            print(f"Prometheus query error: {e}")
+        return None
+
+    def get_cluster_metrics(self):
+        metrics = {}
+        queries = {
+            'power': 'cluster_power_watts', 'nodes': 'cluster_nodes_total',
+            'pods': 'cluster_pods_total', 'cpu_util': 'cluster_cpu_utilization'
+        }
+        for key, query in queries.items():
+            value = self.query_prometheus(query)
+            if value is not None:
+                metrics[key] = value
+        return metrics
+
+    def calculate_optimization_action(self, metrics):
+        nodes = metrics.get('nodes', 1)
+        cpu_util = metrics.get('cpu_util', 50)
+        if nodes < 50:
+            if cpu_util < 30: return 1
+        elif nodes < 500:
+            if cpu_util < 40: return 1
+        else:
+            if cpu_util < 50:
+                if self._check_cooldown('consolidate', 600): return 1
+        return 0
+
+    def _check_cooldown(self, action, cooldown_seconds):
+        last_time = self.action_cooldown.get(action, 0)
+        if time.time() - last_time > cooldown_seconds:
+            self.action_cooldown[action] = time.time()
+            return True
+        return False
+
+    def apply_optimization(self, action, metrics):
+        nodes = metrics.get('nodes', 1)
+        if action == 1:
+            impact = 0.05 if nodes < 100 else 0.03 if nodes < 500 else 0.02
+            self.optimization_factor *= (1 - impact)
+        self.optimization_factor = max(0.7, self.optimization_factor)
+
+    def run(self):
+        print("Starting cluster-aware optimizer...")
+        while True:
+            self.cycle += 1
+            self.cycle_counter.inc()
+            metrics = self.get_cluster_metrics()
+            power = metrics.get('power', 100)
+            nodes = metrics.get('nodes', 1)
+            if self.baseline_power is None: self.baseline_power = power
+            self.cluster_nodes.set(nodes)
+            optimized_power = power * self.optimization_factor
+            self.power_gauge.set(optimized_power)
+            
+            if self.cycle % 10 == 0:
+                with self.action_histogram.time():
+                    action = self.calculate_optimization_action(metrics)
+                    self.last_action.set(action)
+                    if action > 0:
+                        self.apply_optimization(action, metrics)
+                        power_saved = self.baseline_power - optimized_power
+                        if power_saved > 0:
+                            energy_saved_wh = power_saved * 10 / 360
+                            self.energy_saved.inc(energy_saved_wh)
+                        print(f"Cycle {self.cycle}: Action {action}, Power {optimized_power:.1f}W")
+            
+            if metrics.get('cpu_util'):
+                efficiency = min(100, (metrics['cpu_util'] / max(1, optimized_power / nodes)) * 100)
+                self.optimization_score.set(efficiency)
+            time.sleep(10)
+
+if __name__ == '__main__':
+    start_http_server(9105)
+    optimizer = ClusterAwareOptimizer()
+    optimizer.run()
+EOF
+
+# Create Dockerfile for the optimizer
+echo "Creating Dockerfile.optimizer..."
+cat > Dockerfile.optimizer << 'EOF'
+FROM python:3.10-slim
+RUN pip install prometheus-client requests
+COPY cluster_aware_optimizer.py /app/
+WORKDIR /app
+CMD ["python", "-u", "cluster_aware_optimizer.py"]
+EOF
+
+# Update the optimizer deployment
+echo "Creating optimizer-update.yaml..."
+cat > optimizer-update.yaml << 'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: energy-optimizer
+  namespace: energy-optimization
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  template:
+    metadata:
+      labels:
+        app: energy-optimizer
+    spec:
+      containers:
+      - name: optimizer
+        image: cluster-aware-optimizer:v1
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 9105
+          name: metrics
+        env:
+        - name: PROM_URL
+          value: "http://prometheus-kube-prom-stack-kube-prome-prometheus.observability.svc.cluster.local:9090"
+EOF
+
+# Create Grafana dashboard for flexible metrics
+echo "Creating flexible-metrics-dashboard.json..."
+cat > flexible-metrics-dashboard.json << 'EOF'
+{"dashboard":{"id":null,"uid":"flexible-energy-metrics","title":"Flexible Energy Metrics Dashboard","tags":["energy","kubernetes"],"timezone":"browser","panels":[{"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"color":{"mode":"thresholds"},"mappings":[],"thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":80}]},"unit":"watt"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":0,"y":0},"id":1,"options":{"orientation":"auto","reduceOptions":{"calcs":["lastNotNull"],"fields":"","values":false},"showThresholdLabels":false,"showThresholdMarkers":true},"pluginVersion":"10.4.1","targets":[{"datasource":{"type":"prometheus","uid":"prometheus"},"expr":"cluster_power_watts","legendFormat":"Total Power","refId":"A"}],"title":"Cluster Power","type":"gauge"},{"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"color":{"mode":"palette-classic"},"custom":{},"mappings":[],"thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":80}]}},"overrides":[]},"gridPos":{"h":8,"w":12,"x":12,"y":0},"id":2,"options":{"legend":{"calcs":[],"displayMode":"list","placement":"bottom","showLegend":true},"tooltip":{"mode":"single","sort":"none"}},"pluginVersion":"10.4.1","targets":[{"datasource":{"type":"prometheus","uid":"prometheus"},"expr":"cluster_cpu_utilization","legendFormat":"CPU %","refId":"A"},{"datasource":{"type":"prometheus","uid":"prometheus"},"expr":"cluster_memory_utilization","legendFormat":"Memory %","refId":"B"}],"title":"Resource Utilization","type":"timeseries"},{"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"color":{"mode":"palette-classic"},"custom":{},"mappings":[],"thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":80}]}},"overrides":[]},"gridPos":{"h":8,"w":24,"x":0,"y":8},"id":3,"options":{"legend":{"calcs":[],"displayMode":"list","placement":"bottom","showLegend":true},"tooltip":{"mode":"single","sort":"none"}},"pluginVersion":"10.4.1","targets":[{"datasource":{"type":"prometheus","uid":"prometheus"},"expr":"cluster_power_watts","legendFormat":"Actual Power","refId":"A"},{"datasource":{"type":"prometheus","uid":"prometheus"},"expr":"optimizer_power_watts","legendFormat":"Optimized Power","refId":"B"}],"title":"Power Comparison","type":"timeseries"},{"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"color":{"mode":"thresholds"},"mappings":[],"thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":80}]},"unit":"none"},"overrides":[]},"gridPos":{"h":8,"w":12,"x":0,"y":16},"id":4,"options":{"orientation":"auto","reduceOptions":{"calcs":["lastNotNull"],"fields":"","values":false},"showThresholdLabels":false,"showThresholdMarkers":true},"pluginVersion":"10.4.1","targets":[{"datasource":{"type":"prometheus","uid":"prometheus"},"expr":"cluster_nodes_total","legendFormat":"Nodes","refId":"A"},{"datasource":{"type":"prometheus","uid":"prometheus"},"expr":"cluster_pods_total","legendFormat":"Pods","refId":"B"}],"title":"Cluster Size","type":"stat"},{"datasource":{"type":"prometheus","uid":"prometheus"},"fieldConfig":{"defaults":{"color":{"mode":"palette-classic"},"custom":{},"mappings":[],"thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":80}]}},"overrides":[]},"gridPos":{"h":8,"w":12,"x":12,"y":16},"id":5,"options":{"legend":{"calcs":[],"displayMode":"list","placement":"bottom","showLegend":true},"tooltip":{"mode":"single","sort":"none"}},"pluginVersion":"10.4.1","targets":[{"datasource":{"type":"prometheus","uid":"prometheus"},"expr":"metrics_source_info","refId":"A"}],"title":"Current Data Source","type":"table"}],"refresh":"10s","schemaVersion":38,"time":{"from":"now-1h","to":"now"},"timepicker":{},"version":1}}
+EOF
+
+# Create the Google trace processor script
+echo "Creating process_google_trace.py..."
+cat > process_google_trace.py << 'EOF'
+import pandas as pd
+import sys
+
+def process_google_data(input_file, output_file):
+    print(f"Processing {input_file}...")
+    col_names = [
+        'start_time', 'end_time', 'job_id', 'task_index', 'machine_id',
+        'cpu_rate', 'canonical_mem_usage', 'assigned_mem_usage',
+        'unmapped_page_cache', 'total_page_cache', 'max_mem_usage',
+        'io_time', 'local_disk_space', 'max_cpu_rate', 'max_disk_io_time',
+        'cpi', 'mai', 'sampling_portion', 'agg_type', 'sampled_cpu_usage'
+    ]
+    df = pd.read_csv(input_file, header=None, names=col_names, on_bad_lines='skip')
+    df['timestamp'] = pd.to_datetime(df['start_time'], unit='us')
+    df = df.set_index('timestamp')
+    df.dropna(subset=['cpu_rate', 'canonical_mem_usage'], inplace=True)
+    
+    agg_df = df.resample('1min').agg({
+        'cpu_rate': 'sum', 'canonical_mem_usage': 'sum', 'machine_id': 'nunique'
+    })
+
+    total_cpu_capacity = df['cpu_rate'].sum() * 1.5
+    total_mem_capacity = df['canonical_mem_usage'].sum() * 1.5
+    agg_df['cluster_cpu_percent'] = (agg_df['cpu_rate'] / total_cpu_capacity) * 100
+    agg_df['cluster_memory_percent'] = (agg_df['canonical_mem_usage'] / total_mem_capacity) * 100
+    agg_df.rename(columns={'machine_id': 'cluster_nodes'}, inplace=True)
+
+    idle_power_per_node = 100
+    cpu_power_factor = 2
+    memory_power_factor = 0.5
+    agg_df['cluster_power_watts'] = (
+        (agg_df['cluster_nodes'] * idle_power_per_node) +
+        (agg_df['cluster_nodes'] * agg_df['cluster_cpu_percent'] * cpu_power_factor) +
+        (agg_df['cluster_nodes'] * agg_df['cluster_memory_percent'] * memory_power_factor)
+    )
+    
+    final_df = agg_df[['cluster_nodes', 'cluster_cpu_percent', 'cluster_memory_percent', 'cluster_power_watts']].copy()
+    final_df.fillna(method='ffill', inplace=True)
+    final_df = final_df.round(2)
+    final_df['cluster_pods'] = (final_df['cluster_nodes'] * 20).astype(int)
+    
+    final_df.to_csv(output_file)
+    print(f"Saved processed data to {output_file}")
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        print("Usage: python3 process_google_trace.py <input_file.csv> <output_file.csv>")
+        sys.exit(1)
+    process_google_data(sys.argv[1], sys.argv[2])
+EOF
+
+# ---
+
+echo -e "\n--- Step 3: Generating Sample Data and Processing Google Trace ---"
+
+echo "Running python3 generate_sample_data.py..."
+python3 generate_sample_data.py
+
+echo "Downloading Google Cluster Data trace..."
+wget -q --show-progress https://storage.googleapis.com/clusterdata-2011-2/task_usage/part-00000-of-00500.csv.gz
+gunzip -f part-00000-of-00500.csv.gz
+
+echo "Processing Google data into compatible format..."
+python3 process_google_trace.py part-00000-of-00500.csv cluster-metrics-google.csv
+
+# ---
+
+echo -e "\n--- Step 4: Building Docker Images and Importing to MicroK8s ---"
+
+echo "Building flexible-energy-metrics:v1 image..."
+docker build -t flexible-energy-metrics:v1 -f Dockerfile.flexible .
+echo "Exporting image to tarball..."
+docker save flexible-energy-metrics:v1 -o flexible-metrics.tar
+echo "Importing image into MicroK8s..."
+microk8s ctr image import flexible-metrics.tar
+
+echo "Building cluster-aware-optimizer:v1 image..."
+docker build -t cluster-aware-optimizer:v1 -f Dockerfile.optimizer .
+echo "Exporting image to tarball..."
+docker save cluster-aware-optimizer:v1 -o optimizer.tar
+echo "Importing image into MicroK8s..."
+microk8s ctr image import optimizer.tar
+
+# ---
+
+echo -e "\n--- Step 5: Deploying Kubernetes Resources ---"
+
+echo "Applying flexible-metrics-k8s.yaml..."
+microk8s kubectl apply -f flexible-metrics-k8s.yaml
+
+echo "Waiting for flexible-metrics deployment to be ready..."
+microk8s kubectl rollout status deployment/flexible-metrics -n energy-metrics --timeout=5m
+
+echo "Applying optimizer-update.yaml..."
+microk8s kubectl apply -f optimizer-update.yaml
+
+# ---
+
+echo -e "\n--- Step 6: Copying Data Files to the Pod ---"
+
+POD_NAME=$(microk8s kubectl get pods -n energy-metrics -l app=flexible-metrics -o jsonpath='{.items[0].metadata.name}')
+echo "Found pod: $POD_NAME. Copying files..."
+
+for size in small medium large xlarge; do
+  microk8s kubectl cp cluster-metrics-${size}.csv energy-metrics/${POD_NAME}:/data/
+done
+microk8s kubectl cp cluster-metrics-medium.json energy-metrics/${POD_NAME}:/data/
+microk8s kubectl cp cluster-metrics-google.csv energy-metrics/${POD_NAME}:/data/
+
+echo "All data files copied successfully."
+
+# ---
+
+echo -e "\n--- Step 7: Importing Grafana Dashboard ---"
+
+echo "Finding Grafana service and port-forwarding in the background..."
+# Corrected service name and namespace based on your logs
+microk8s kubectl port-forward -n observability svc/kube-prom-stack-grafana 3000:3000 &
+PF_PID=$!
+sleep 5 # Wait for port-forward to establish
+
+echo "Attempting to import dashboard via Grafana API..."
+# Default credentials for kube-prometheus-stack
+GRAFANA_USER="admin"
+GRAFANA_PASS=$(microk8s kubectl get secret -n observability kube-prom-stack-grafana -o jsonpath='{.data.admin-password}' | base64 -d)
+
+curl -s -X POST \
+  -H "Content-Type: application/json" \
+  -u "$GRAFANA_USER:$GRAFANA_PASS" \
+  -d @flexible-metrics-dashboard.json \
+  http://localhost:3000/api/dashboards/db
+
+# Clean up background port-forward
+kill $PF_PID
+echo "Dashboard import command sent."
+
+# ---
+
+echo -e "\n\n🚀🚀🚀 SETUP COMPLETE! 🚀🚀🚀"
+echo "Your flexible energy metrics system and optimizer are deployed."
+echo "You can now switch between data sources using the './switch-metrics-source.sh' script."
+echo "Example: ./switch-metrics-source.sh file-google"

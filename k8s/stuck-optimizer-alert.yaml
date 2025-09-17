@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: optimizer-alerts
+  namespace: monitoring
+data:
+  alerts.yaml: |
+    groups:
+    - name: optimizer
+      rules:
+      - alert: OptimizerStuck
+        expr: |
+          # Check if the same action is repeated too many times
+          increase(optimizer_actions_total[10m]) > 15
+          and
+          stddev_over_time(optimizer_last_action[10m]) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Optimizer may be stuck"
+          description: "The optimizer has been taking the same action repeatedly"

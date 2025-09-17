@@ -1,0 +1,213 @@
+# Reconstructed from running cluster
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: energy-optimization
+---
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    deployment.kubernetes.io/revision: "12"
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"apps/v1","kind":"Deployment","metadata":{"annotations":{},"name":"energy-optimizer","namespace":"energy-optimization"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"energy-optimizer"}},"template":{"metadata":{"labels":{"app":"energy-optimizer"}},"spec":{"containers":[{"env":[{"name":"KEPLER_QUERY_CONFIG","value":"/config/advanced_kepler_queries.yaml"}],"envFrom":[{"configMapRef":{"name":"optimizer-config"}}],"image":"kepler-optimizer:v1","imagePullPolicy":"Never","name":"optimizer","ports":[{"containerPort":9105,"name":"metrics"}],"volumeMounts":[{"mountPath":"/config","name":"kepler-queries"}]}],"volumes":[{"configMap":{"name":"kepler-queries"},"name":"kepler-queries"}]}}}}
+  creationTimestamp: "2025-09-01T18:34:09Z"
+  generation: 12
+  name: energy-optimizer
+  namespace: energy-optimization
+  resourceVersion: "134602"
+  uid: 4e1593d6-f51c-4d94-b9b4-c74ec173b8fd
+spec:
+  progressDeadlineSeconds: 600
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/restartedAt: "2025-09-02T18:49:09+03:00"
+      creationTimestamp: null
+      labels:
+        app: energy-optimizer
+    spec:
+      containers:
+      - env:
+        - name: KEPLER_QUERY_CONFIG
+          value: /config/advanced_kepler_queries.yaml
+        envFrom:
+        - configMapRef:
+            name: optimizer-config
+        image: adaptive-optimizer:v1
+        imagePullPolicy: Never
+        name: optimizer
+        ports:
+        - containerPort: 9105
+          name: metrics
+          protocol: TCP
+        resources: {}
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /config
+          name: kepler-queries
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - configMap:
+          defaultMode: 420
+          name: kepler-queries
+        name: kepler-queries
+status:
+  availableReplicas: 1
+  conditions:
+  - lastTransitionTime: "2025-09-01T18:34:11Z"
+    lastUpdateTime: "2025-09-01T18:34:11Z"
+    message: Deployment has minimum availability.
+    reason: MinimumReplicasAvailable
+    status: "True"
+    type: Available
+  - lastTransitionTime: "2025-09-01T18:34:09Z"
+    lastUpdateTime: "2025-09-02T16:15:00Z"
+    message: ReplicaSet "energy-optimizer-d4689c5f8" has successfully progressed.
+    reason: NewReplicaSetAvailable
+    status: "True"
+    type: Progressing
+  observedGeneration: 12
+  readyReplicas: 1
+  replicas: 1
+  updatedReplicas: 1
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  annotations:
+    deprecated.daemonset.template.generation: "3"
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"apps/v1","kind":"DaemonSet","metadata":{"annotations":{},"name":"node-energy-tuner","namespace":"energy-optimization"},"spec":{"selector":{"matchLabels":{"app":"node-energy-tuner"}},"template":{"metadata":{"labels":{"app":"node-energy-tuner"}},"spec":{"containers":[{"env":[{"name":"NODE_NAME","valueFrom":{"fieldRef":{"fieldPath":"spec.nodeName"}}},{"name":"DEFAULT_GOV","value":"schedutil"}],"image":"node-tuner:latest","imagePullPolicy":"Never","name":"tuner","resources":{"limits":{"cpu":"100m","memory":"128Mi"},"requests":{"cpu":"10m","memory":"50Mi"}},"securityContext":{"privileged":true},"volumeMounts":[{"mountPath":"/sys","name":"sys"},{"mountPath":"/lib/modules","name":"lib-modules","readOnly":true}]}],"hostIPC":true,"hostNetwork":true,"hostPID":true,"serviceAccountName":"optimizer-sa","volumes":[{"hostPath":{"path":"/sys"},"name":"sys"},{"hostPath":{"path":"/lib/modules"},"name":"lib-modules"}]}}}}
+  creationTimestamp: "2025-08-31T16:24:21Z"
+  generation: 3
+  name: node-energy-tuner
+  namespace: energy-optimization
+  resourceVersion: "129936"
+  uid: fbdb211c-819a-413c-b3d6-9c5bf085e6c7
+spec:
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: node-energy-tuner
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app: node-energy-tuner
+    spec:
+      containers:
+      - env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: spec.nodeName
+        - name: DEFAULT_GOV
+          value: schedutil
+        image: node-tuner:latest
+        imagePullPolicy: IfNotPresent
+        name: tuner
+        resources:
+          limits:
+            cpu: 100m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 50Mi
+        securityContext:
+          capabilities:
+            add:
+            - SYS_ADMIN
+            - SYS_NICE
+          privileged: true
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /sys
+          name: sys
+        - mountPath: /lib/modules
+          name: lib-modules
+          readOnly: true
+      dnsPolicy: ClusterFirst
+      hostIPC: true
+      hostNetwork: true
+      hostPID: true
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      serviceAccount: optimizer-sa
+      serviceAccountName: optimizer-sa
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - hostPath:
+          path: /sys
+          type: ""
+        name: sys
+      - hostPath:
+          path: /lib/modules
+          type: ""
+        name: lib-modules
+  updateStrategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+    type: RollingUpdate
+status:
+  currentNumberScheduled: 1
+  desiredNumberScheduled: 1
+  numberAvailable: 1
+  numberMisscheduled: 0
+  numberReady: 1
+  observedGeneration: 3
+  updatedNumberScheduled: 1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: |
+      {"apiVersion":"v1","kind":"Service","metadata":{"annotations":{},"labels":{"app":"energy-optimizer"},"name":"energy-optimizer-metrics","namespace":"energy-optimization"},"spec":{"ports":[{"name":"metrics","port":9105,"targetPort":9105}],"selector":{"app":"energy-optimizer"}}}
+  creationTimestamp: "2025-09-01T16:56:24Z"
+  labels:
+    app: energy-optimizer
+  name: energy-optimizer-metrics
+  namespace: energy-optimization
+  resourceVersion: "108830"
+  uid: 1371ebd3-d4ed-4bf4-906d-ea8abc5794a4
+spec:
+  clusterIP: 10.110.215.200
+  clusterIPs:
+  - 10.110.215.200
+  internalTrafficPolicy: Cluster
+  ipFamilies:
+  - IPv4
+  ipFamilyPolicy: SingleStack
+  ports:
+  - name: metrics
+    port: 9105
+    protocol: TCP
+    targetPort: 9105
+  selector:
+    app: energy-optimizer
+  sessionAffinity: None
+  type: ClusterIP
+status:
+  loadBalancer: {}

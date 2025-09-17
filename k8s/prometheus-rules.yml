@@ -1,0 +1,37 @@
+# prometheus-rules.yml
+groups:
+  - name: energy_efficiency
+    interval: 30s
+    rules:
+      # Cluster-wide efficiency
+      - record: cluster:energy_efficiency:ratio
+        expr: |
+          sum(kepler_node_cpu_watts) 
+          / 
+          (sum(rate(node_cpu_seconds_total[5m])) * 100)
+      
+      # Per-node efficiency
+      - record: instance:node_energy_efficiency:ratio
+        expr: |
+          kepler_node_cpu_watts 
+          / 
+          (instance:node_cpu_utilisation:ratio5m * 100)
+      
+      # Workload efficiency
+      - record: namespace:workload_energy_efficiency:ratio
+        expr: |
+          sum by (namespace) (kepler_pod_cpu_watts)
+          /
+          sum by (namespace) (rate(container_cpu_usage_seconds_total[5m]))
+      
+      # Optimization impact
+      - record: optimiser:energy_saved:rate5m
+        expr: |
+          rate(optimiser_energy_saved_total_wh[5m]) * 12
+      
+      # Action effectiveness
+      - record: optimiser:action_effectiveness:ratio
+        expr: |
+          rate(optimiser_energy_saved_total_wh[5m])
+          /
+          rate(optimiser_actions_total[5m])

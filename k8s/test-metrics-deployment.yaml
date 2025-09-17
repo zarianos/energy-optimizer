@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-metrics
+  namespace: energy-optimization
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: test-metrics
+  template:
+    metadata:
+      labels:
+        app: test-metrics
+    spec:
+      containers:
+      - name: metrics
+        image: test-metrics:latest
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 9105
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: test-metrics-svc
+  namespace: energy-optimization
+spec:
+  selector:
+    app: test-metrics
+  ports:
+  - port: 9105
+    targetPort: 9105

@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metrics-demo
+  namespace: energy-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: metrics-demo
+  template:
+    metadata:
+      labels:
+        app: metrics-demo
+    spec:
+      containers:
+      - name: metrics
+        image: simple-metrics:v1
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 9105
+        resources:
+          requests:
+            cpu: "50m"
+            memory: "64Mi"
+          limits:
+            cpu: "100m"
+            memory: "128Mi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: metrics-svc
+  namespace: energy-demo
+spec:
+  selector:
+    app: metrics-demo
+  ports:
+  - port: 9105
+    targetPort: 9105

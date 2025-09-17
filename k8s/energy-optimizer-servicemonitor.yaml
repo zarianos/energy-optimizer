@@ -1,0 +1,18 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: energy-optimizer
+  namespace: monitoring
+  labels:
+    release: prom
+spec:
+  namespaceSelector:
+    matchNames:
+    - energy-optimization
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  endpoints:
+  - port: metrics
+    interval: 15s
+    path: /metrics

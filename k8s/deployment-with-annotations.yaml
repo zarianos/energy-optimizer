@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: energy-optimizer
+  namespace: energy-optimization
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  template:
+    metadata:
+      labels:
+        app: energy-optimizer
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9105"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: optimizer-sa
+      containers:
+      - name: optimizer
+        image: energy-optimizer:dynamic
+        imagePullPolicy: IfNotPresent
+        envFrom:
+        - configMapRef:
+            name: optimizer-config
+        ports:
+        - name: metrics
+          containerPort: 9105
+          protocol: TCP
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "256Mi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      volumes:
+      - name: data
+        emptyDir: {}

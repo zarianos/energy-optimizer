@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: optimizer-config
+  namespace: energy-optimization
+data:
+  PROM_URL: "http://prometheus-operated.monitoring.svc.cluster.local:9090"
+  OBS_INTERVAL: "30"
+  ACTION_COOLDOWN: "300"
+  STATE_DIM: "20"
+  UPDATE_TIMESTEP: "400"
+  PPO_HIDDEN_1: "64"
+  PPO_HIDDEN_2: "32"
+  ENERGY_REWARD_SCALE: "0.01"
+  SETTLE_TIME: "90"

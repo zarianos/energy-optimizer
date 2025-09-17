@@ -1,0 +1,66 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "annotations": {},
+    "name": "energy-optimizer",
+    "namespace": "energy-optimization"
+  },
+  "spec": {
+    "replicas": 1,
+    "selector": {
+      "matchLabels": {
+        "app": "energy-optimizer"
+      }
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app": "energy-optimizer"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "env": [
+              {
+                "name": "KEPLER_QUERY_CONFIG",
+                "value": "/config/advanced_kepler_queries.yaml"
+              }
+            ],
+            "envFrom": [
+              {
+                "configMapRef": {
+                  "name": "optimizer-config"
+                }
+              }
+            ],
+            "image": "kepler-optimizer:v1",
+            "imagePullPolicy": "Never",
+            "name": "optimizer",
+            "ports": [
+              {
+                "containerPort": 9105,
+                "name": "metrics"
+              }
+            ],
+            "volumeMounts": [
+              {
+                "mountPath": "/config",
+                "name": "kepler-queries"
+              }
+            ]
+          }
+        ],
+        "volumes": [
+          {
+            "configMap": {
+              "name": "kepler-queries"
+            },
+            "name": "kepler-queries"
+          }
+        ]
+      }
+    }
+  }
+}

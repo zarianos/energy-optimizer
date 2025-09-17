@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-additional-scrape-configs
+  namespace: monitoring
+data:
+  additional-scrape-configs.yaml: |
+    - job_name: 'energy-optimizer-direct'
+      scrape_interval: 30s
+      static_configs:
+      - targets: ['energy-optimizer-metrics.energy-optimization.svc.cluster.local:9105']

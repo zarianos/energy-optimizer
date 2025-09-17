@@ -1,0 +1,5 @@
+FROM python:3.10-slim
+WORKDIR /app
+RUN pip install prometheus-client==0.19.0
+COPY simple-metrics.py .
+CMD ["python", "-u", "simple-metrics.py"]

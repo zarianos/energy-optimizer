@@ -1,0 +1,56 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: action-test
+---
+# Fragmented workload (should trigger DEFRAGMENT)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fragmented-pods
+  namespace: action-test
+spec:
+  replicas: 15
+  selector:
+    matchLabels:
+      app: fragmented
+  template:
+    metadata:
+      labels:
+        app: fragmented
+    spec:
+      containers:
+      - name: app
+        image: busybox
+        command: ["sleep", "3600"]
+        resources:
+          requests:
+            cpu: "5m"
+            memory: "10Mi"
+---
+# Underutilized workload (should trigger CONSOLIDATE)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: underutilized
+  namespace: action-test
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: underutilized
+  template:
+    metadata:
+      labels:
+        app: underutilized
+    spec:
+      containers:
+      - name: app
+        image: nginx:alpine
+        resources:
+          requests:
+            cpu: "2m"
+            memory: "8Mi"
+          limits:
+            cpu: "100m"
+            memory: "64Mi"

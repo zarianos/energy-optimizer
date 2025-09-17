@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: energy-optimizer
+  namespace: energy-optimization
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  template:
+    metadata:
+      labels:
+        app: energy-optimizer
+    spec:
+      containers:
+      - name: optimizer
+        image: simple-metrics:v1
+        imagePullPolicy: Never
+        ports:
+        - name: metrics
+          containerPort: 9105
+        env:
+        - name: NAMESPACE
+          value: "energy-optimization"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: energy-optimizer-metrics
+  namespace: energy-optimization
+  labels:
+    app: energy-optimizer
+spec:
+  selector:
+    app: energy-optimizer
+  ports:
+  - name: metrics
+    port: 9105
+    targetPort: 9105

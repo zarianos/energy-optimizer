@@ -1,0 +1,392 @@
+# optimiser-production.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: energy-optimization
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+
+---
+# ConfigMap for optimizer settings
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: optimizer-config
+  namespace: energy-optimization
+data:
+  config.yaml: |
+    model:
+      hidden_layers: [64, 32]
+      learning_rate: 0.0001
+      batch_size: 64
+      update_interval: 400
+    
+    energy:
+      reward_scale: 0.01
+      idle_penalty: 0.1
+      min_power_delta: 10
+    
+    actions:
+      cooldown_seconds: 120
+      max_migrations_per_cycle: 3
+      consolidation_threshold: 0.3
+      defragmentation_threshold: 0.7
+
+---
+# PriorityClass for optimizer
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: energy-optimizer-priority
+value: 1000
+globalDefault: false
+description: "Priority for energy optimization components"
+
+---
+# Optimized Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: energy-optimizer
+  namespace: energy-optimization
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # Avoid duplicate optimizers
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  template:
+    metadata:
+      labels:
+        app: energy-optimizer
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9105"
+    spec:
+      priorityClassName: energy-optimizer-priority
+      serviceAccountName: optimizer-sa
+      
+      # Node affinity for control plane
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchExpressions:
+              - key: app
+                operator: In
+                values:
+                - energy-optimizer
+            topologyKey: kubernetes.io/hostname
+      
+      containers:
+      - name: optimizer
+        image: energy-optimizer:latest
+        imagePullPolicy: Always
+        
+        env:
+        - name: PROM_URL
+          value: "http://prometheus.monitoring.svc.cluster.local:9090"
+        - name: OPTIMIZER_CKPT
+          value: "/checkpoints/model.pt"
+        - name: PYTHONUNBUFFERED
+          value: "1"
+        
+        # Load config from ConfigMap
+        envFrom:
+        - configMapRef:
+            name: optimizer-config
+        
+        ports:
+        - name: metrics
+          containerPort: 9105
+          protocol: TCP
+        
+        # Resource limits for efficiency
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "256Mi"
+            ephemeral-storage: "1Gi"
+          limits:
+            cpu: "500m"
+            memory: "512Mi"
+            ephemeral-storage: "2Gi"
+        
+        # Probes for reliability
+        livenessProbe:
+          httpGet:
+            path: /metrics
+            port: metrics
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 10
+        
+        readinessProbe:
+          httpGet:
+            path: /metrics
+            port: metrics
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        
+        # Security context
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 1000
+          capabilities:
+            drop:
+            - ALL
+        
+        volumeMounts:
+        - name: checkpoint-volume
+          mountPath: /checkpoints
+        - name: tmp
+          mountPath: /tmp
+        - name: cache
+          mountPath: /cache
+      
+      volumes:
+      - name: checkpoint-volume
+        persistentVolumeClaim:
+          claimName: optimizer-checkpoints
+      - name: tmp
+        emptyDir:
+          sizeLimit: 1Gi
+      - name: cache
+        emptyDir:
+          sizeLimit: 500Mi
+
+---
+# PVC for model checkpoints
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: optimizer-checkpoints
+  namespace: energy-optimization
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: fast-ssd
+
+---
+# Optimized DaemonSet for node tuning
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-energy-tuner
+  namespace: energy-optimization
+spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: node-energy-tuner
+  template:
+    metadata:
+      labels:
+        app: node-energy-tuner
+    spec:
+      priorityClassName: energy-optimizer-priority
+      serviceAccountName: optimizer-sa
+      hostPID: true
+      hostIPC: true
+      hostNetwork: true
+      
+      # Tolerate all taints
+      tolerations:
+      - operator: Exists
+      
+      containers:
+      - name: tuner
+        image: node-tuner:latest
+        imagePullPolicy: Always
+        
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: DEFAULT_GOV
+          value: "schedutil"
+        - name: TUNER_CHECK_INTERVAL
+          value: "15"
+        
+        resources:
+          requests:
+            cpu: "10m"
+            memory: "50Mi"
+          limits:
+            cpu: "100m"
+            memory: "128Mi"
+        
+        securityContext:
+          privileged: true
+          capabilities:
+            add:
+            - SYS_ADMIN
+            - SYS_NICE
+        
+        volumeMounts:
+        - name: sys
+          mountPath: /sys
+        - name: lib-modules
+          mountPath: /lib/modules
+          readOnly: true
+        - name: dev-cpu
+          mountPath: /dev/cpu
+          readOnly: true
+      
+      volumes:
+      - name: sys
+        hostPath:
+          path: /sys
+      - name: lib-modules
+        hostPath:
+          path: /lib/modules
+      - name: dev-cpu
+        hostPath:
+          path: /dev/cpu
+
+---
+# Service for metrics exposure
+apiVersion: v1
+kind: Service
+metadata:
+  name: energy-optimizer-metrics
+  namespace: energy-optimization
+  labels:
+    app: energy-optimizer
+spec:
+  selector:
+    app: energy-optimizer
+  ports:
+  - name: metrics
+    port: 9105
+    targetPort: metrics
+  type: ClusterIP
+
+---
+# ServiceMonitor for Prometheus Operator
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: energy-optimizer
+  namespace: energy-optimization
+spec:
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  endpoints:
+  - port: metrics
+    interval: 15s
+    path: /metrics
+
+---
+# RBAC with minimal permissions
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: optimizer-sa
+  namespace: energy-optimization
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: energy-optimizer-role
+rules:
+# Read-only access to nodes
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list", "watch"]
+# Patch nodes for hardware tuning
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["patch"]
+# Pod management
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: [""]
+  resources: ["pods/eviction"]
+  verbs: ["create"]
+# Read deployments for context
+- apiGroups: ["apps"]
+  resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+  verbs: ["get", "list", "watch"]
+# Metrics access
+- apiGroups: ["metrics.k8s.io"]
+  resources: ["nodes", "pods"]
+  verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: energy-optimizer-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: energy-optimizer-role
+subjects:
+- kind: ServiceAccount
+  name: optimizer-sa
+  namespace: energy-optimization
+
+---
+# NetworkPolicy for security
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: energy-optimizer-netpol
+  namespace: energy-optimization
+spec:
+  podSelector:
+    matchLabels:
+      app: energy-optimizer
+  policyTypes:
+  - Ingress
+  - Egress
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    ports:
+    - protocol: TCP
+      port: 9105
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          name: monitoring
+    ports:
+    - protocol: TCP
+      port: 9090
+  - to:
+    - podSelector: {}
+    ports:
+    - protocol: TCP
+      port: 443  # Kubernetes API
+  - to:
+    - namespaceSelector: {}
+    - podSelector: {}
+    ports:
+    - protocol: TCP
+      port: 53   # DNS
+    - protocol: UDP
+      port: 53

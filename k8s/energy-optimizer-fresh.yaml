@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: energy-optimizer
+  namespace: energy-optimization
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: energy-optimizer
+  template:
+    metadata:
+      labels:
+        app: energy-optimizer
+    spec:
+      serviceAccountName: optimizer-sa
+      containers:
+      - name: optimizer
+        image: energy-optimizer:simple-dynamic
+        imagePullPolicy: Never  # Important for local images
+        ports:
+        - name: metrics
+          containerPort: 9105
+        env:
+        - name: OBS_INTERVAL
+          value: "10"
+        resources:
+          requests:
+            cpu: "100m"
+            memory: "128Mi"
+          limits:
+            cpu: "200m"
+            memory: "256Mi"

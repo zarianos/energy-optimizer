@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+.Python
+venv/
+env/
+.env
+
+# Docker
+*.log
+docker-compose.override.yml
+
+# Test outputs
+test_results_*.json
+benchmark_results_*.json
+test_output/
+*.test
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+.~*
+
+# OS files
+.DS_Store
+Thumbs.db
+.Trash-*
+
+# IDE
+.vscode/
+.idea/
+*.sublime-*
+
+# Kubernetes secrets
+*-secret.yaml
+*-secrets.yaml
+*.kubeconfig
+
+# Build artifacts
+build/
+dist/
+*.egg-info/

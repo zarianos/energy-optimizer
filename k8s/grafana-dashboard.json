@@ -1,0 +1,144 @@
+{
+  "dashboard": {
+    "id": null,
+    "uid": "energy-optimizer",
+    "title": "Kubernetes Energy Optimization",
+    "timezone": "browser",
+    "schemaVersion": 16,
+    "version": 0,
+    "refresh": "10s",
+    "panels": [
+      {
+        "datasource": "prometheus",
+        "fieldConfig": {
+          "defaults": {
+            "unit": "watt"
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 0
+        },
+        "id": 1,
+        "options": {
+          "showLegend": true
+        },
+        "targets": [
+          {
+            "expr": "optimizer_cluster_power_watts",
+            "refId": "A"
+          }
+        ],
+        "title": "Cluster Power Consumption",
+        "type": "timeseries"
+      },
+      {
+        "datasource": "prometheus",
+        "fieldConfig": {
+          "defaults": {
+            "unit": "watth"
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 0
+        },
+        "id": 2,
+        "options": {
+          "showLegend": true
+        },
+        "targets": [
+          {
+            "expr": "rate(optimizer_energy_saved_wh_total[5m]) * 3600",
+            "legendFormat": "Watts saved per hour",
+            "refId": "A"
+          }
+        ],
+        "title": "Energy Savings Rate",
+        "type": "timeseries"
+      },
+      {
+        "datasource": "prometheus",
+        "fieldConfig": {
+          "defaults": {
+            "mappings": [
+              {"value": 0, "text": "DO_NOTHING"},
+              {"value": 1, "text": "CONSOLIDATE"},
+              {"value": 2, "text": "DEFRAGMENT"},
+              {"value": 3, "text": "HARDWARE_TUNE"}
+            ]
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 6,
+          "x": 0,
+          "y": 8
+        },
+        "id": 3,
+        "options": {
+          "showLegend": false
+        },
+        "targets": [
+          {
+            "expr": "optimizer_last_action",
+            "refId": "A"
+          }
+        ],
+        "title": "Last Optimization Action",
+        "type": "stat"
+      },
+      {
+        "datasource": "prometheus",
+        "fieldConfig": {
+          "defaults": {
+            "unit": "watth"
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 6,
+          "x": 6,
+          "y": 8
+        },
+        "id": 4,
+        "targets": [
+          {
+            "expr": "optimizer_energy_saved_wh_total",
+            "refId": "A"
+          }
+        ],
+        "title": "Total Energy Saved",
+        "type": "stat"
+      },
+      {
+        "datasource": "prometheus",
+        "fieldConfig": {
+          "defaults": {
+            "unit": "watt"
+          }
+        },
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 8
+        },
+        "id": 5,
+        "targets": [
+          {
+            "expr": "optimizer_node_power_watts",
+            "legendFormat": "{{node}}",
+            "refId": "A"
+          }
+        ],
+        "title": "Node Power Distribution",
+        "type": "timeseries"
+      }
+    ]
+  }
+}

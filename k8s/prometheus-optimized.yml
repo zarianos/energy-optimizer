@@ -1,0 +1,71 @@
+# prometheus-optimized.yml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'energy-optimized'
+    region: 'default'
+
+# Optimized scrape configurations
+scrape_configs:
+  # Kepler metrics - high frequency for energy data
+  - job_name: 'kepler'
+    scrape_interval: 10s
+    kubernetes_sd_configs:
+      - role: pod
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: true
+      - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_label_app_kubernetes_io_name]
+        action: keep
+        regex: kepler;kepler
+      - source_labels: [__address__]
+        action: replace
+        regex: ([^:]+)(?::\d+)?
+        replacement: $1:9102
+        target_label: __address__
+    metric_relabel_configs:
+      # Keep only essential metrics
+      - source_labels: [__name__]
+        regex: 'kepler_(node|pod)_(cpu|gpu|dram)_watts'
+        action: keep
+
+  # Node metrics - reduced cardinality
+  - job_name: 'kubernetes-nodes'
+    scrape_interval: 30s
+    kubernetes_sd_configs:
+      - role: node
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'node_(cpu_seconds_total|memory_MemAvailable_bytes|filesystem_avail_bytes)'
+        action: keep
+
+  # Optimizer metrics
+  - job_name: 'energy-optimizer'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['optimizer:9105']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'optimiser_.*'
+        action: keep
+
+# Recording rules for efficiency
+rule_files:
+  - '/etc/prometheus/rules/*.yml'
+
+# Alerting rules
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: []
+
+# Remote write for long-term storage (optional)
+remote_write:
+  - url: 'http://timescale:9201/write'
+    write_relabel_configs:
+      # Only send aggregated metrics
+      - source_labels: [__name__]
+        regex: '.*:aggregated$'
+        action: keep
